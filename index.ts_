@@ -1,0 +1,120 @@
+import { Telegraf } from 'telegraf';
+import * as dotenv from 'dotenv';
+import { Context } from 'telegraf';
+import { OpenAI } from 'openai';
+
+// Load environment variables
+dotenv.config();
+
+// Bot token from BotFather
+const token = process.env.TELEGRAM_BOT_TOKEN || '';
+if (!token) throw new Error('TELEGRAM_BOT_TOKEN must be provided!');
+
+// OpenAI API key
+const openaiApiKey = process.env.OPENAI_API_KEY || '';
+if (!openaiApiKey) throw new Error('OPENAI_API_KEY must be provided!');
+
+// Initialize the OpenAI client
+const openai = new OpenAI({
+  apiKey: openaiApiKey,
+});
+
+// Initialize Telegram bot
+const bot = new Telegraf(token);
+
+// Sample Q&A data structure with year information
+// In a real application, you would load this from a database or file
+interface QAEntry {
+  question: string;
+  answer: string;
+  year: number;
+}
+
+// Sample Q&A database
+const qaDatabase: QAEntry[] = [
+  {
+    question: "what is the boiling temperature?",
+    answer: "Water boils at 100 degrees Celsius at standard pressure.",
+    year: 2021
+  },
+  {
+    question: "Will the water boiling in 100 degrees?",
+    answer: "Yes",
+    year: 2025
+  },
+];
+
+// Function to find the most relevant Q&A entry
+async function findRelevantQA(userQuestion: string): Promise<QAEntry | null> {
+  try {
+    // Use OpenAI to find the most similar question
+    const embeddingResponse = await openai.embeddings.create({
+      model: "text-embedding-ada-002",
+      input: userQuestion,
+    });
+    
+    // In a real application, you would compare embeddings with your database
+    // For simplicity, we'll use a keyword matching approach here
+    const userQuestionLower = userQuestion.toLowerCase();
+    
+    for (const entry of qaDatabase) {
+      if (entry.question.toLowerCase().includes(userQuestionLower) ||
+          userQuestionLower.includes(entry.question.toLowerCase())) {
+        return entry;
+      }
+    }
+    
+    return null;
+  } catch (error) {
+    console.error('Error finding relevant QA:', error);
+    return null;
+  }
+}
+
+// Command handlers
+bot.start((ctx) => ctx.reply('Welcome to the Q&A Bot! Ask me any question from our database.'));
+bot.help((ctx) => ctx.reply('Send me a question, and I will try to find the answer from our database along with the year it was published.'));
+
+// Message handler
+bot.on('text', async (ctx) => {
+  const userQuestion = ctx.message.text;
+  
+  try {
+    // Show typing indicator
+    await ctx.replyWithChatAction('typing');
+    
+    // Find relevant QA
+    const qaEntry = await findRelevantQA(userQuestion);
+    
+    if (qaEntry) {
+      await ctx.reply(`Answer: ${qaEntry.answer}\n\nUpdated : ${qaEntry.year}.`);
+    } else {
+      // If no direct match, use OpenAI to generate a response
+      const completion = await openai.chat.completions.create({
+        model: "gpt-3.5-turbo",
+        messages: [
+          { role: "system", content: "You are a helpful assistant that answers questions based on available information. If the information is not in the database, say you don't have that information." },
+          { role: "user", content: userQuestion }
+        ],
+      });
+      
+      await ctx.reply(`I don't have that specific information in my database. However, I can tell you that: ${completion.choices[0].message.content}`);
+    }
+  } catch (error) {
+    console.error('Error handling message:', error);
+    await ctx.reply('Sorry, I encountered an error while processing your question. Please try again later.');
+  }
+});
+
+// Launch the bot
+bot.launch()
+  .then(() => {
+    console.log('Bot started successfully!');
+  })
+  .catch((err) => {
+    console.error('Failed to start bot:', err);
+  });
+
+// Enable graceful stop
+process.once('SIGINT', () => bot.stop('SIGINT'));
+process.once('SIGTERM', () => bot.stop('SIGTERM'));
